@@ -1,0 +1,8 @@
+streamlit
+groq
+python-dotenv
+google-genai
+openai
+sentence-transformers
+numpy
+requests
