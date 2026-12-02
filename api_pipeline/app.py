@@ -1,4 +1,4 @@
-"""ResearchMate prototype: read papers from ChromaDB and chat over them."""
+"""ResearchMate: domain-routed RAG agent with local search, API fallback, and saved chats."""
 
 from __future__ import annotations
 
@@ -10,192 +10,445 @@ import pandas as pd
 import streamlit as st
 from dotenv import load_dotenv
 
-from researchmate import ChromaPaperStore
-from researchmate import search_all_sources
-from researchmate.online_cache import cache_online_search, get_cached_online_search
-from researchmate.ranking import rank_search_results
-
+from researchmate import (
+    DEFAULT_LOCAL_SIMILARITY_THRESHOLD,
+    DOMAIN_CHUNK_COLLECTIONS,
+    DOMAIN_COLLECTIONS,
+    ChatStore,
+    ChromaChunkIndex,
+    ChromaPaperStore,
+    is_generic_query,
+    route_query_domain,
+    run_generic_agent,
+    run_research_agent,
+)
 
 load_dotenv(Path(__file__).with_name(".env"))
-st.set_page_config(page_title="ResearchMate", page_icon="📚", layout="wide")
-st.title("📚 ResearchMate")
-st.caption("Search your local paper database and ask questions grounded in the retrieved papers.")
+
+st.set_page_config(
+    page_title="ResearchMate",
+    page_icon=":material/menu_book:",
+    layout="wide",
+)
+st.title("ResearchMate")
+st.caption(
+    "Questions are routed to a domain database, searched via local RAG chunks first, "
+    "and expanded with academic APIs when local similarity is below the threshold."
+)
 
 
-def _paper_table(matches: list[dict[str, Any]]) -> pd.DataFrame:
+def _read_domain_stats() -> dict[str, dict[str, int]]:
+    stats: dict[str, dict[str, int]] = {}
+    for domain, paper_collection in DOMAIN_COLLECTIONS.items():
+        chunk_collection = DOMAIN_CHUNK_COLLECTIONS[domain]
+        with ChromaPaperStore(collection_name=paper_collection) as paper_store, ChromaChunkIndex(
+            collection_name=chunk_collection
+        ) as chunk_index:
+            stats[domain] = {
+                "papers": paper_store.count(),
+                "chunks": chunk_index.count(),
+            }
+    return stats
+
+
+def _chunks_table(chunks: list[dict[str, Any]]) -> pd.DataFrame:
     return pd.DataFrame(
         [
             {
-                "Rank": match["rank"],
-                "Title": match["record"].get("title") or "(untitled)",
-                "Year": match["record"].get("year") or "",
-                "Source": match["record"].get("source") or "",
-                "Score": round(match["final_score"], 3),
-                "Semantic": round(match["semantic_score"], 3),
-                "Keywords": round(match["keyword_score"], 3),
-                "Recency": round(match["recency_score"], 3),
-                "DOI": match["record"].get("doi") or "",
+                "Similarity": round(float(chunk.get("similarity_score", 0.0)), 3),
+                "Title": chunk.get("title") or "(untitled)",
+                "Year": chunk.get("year") or "",
+                "Source": chunk.get("source") or "",
+                "Chunk": f"{int(chunk.get('chunk_index', 0)) + 1}/{int(chunk.get('chunk_count', 1))}",
+                "Excerpt": (chunk.get("chunk_text") or "")[:220],
+                "URL": chunk.get("url") or "",
             }
-            for match in matches
+            for chunk in chunks
         ]
     )
 
 
-def _paper_context(matches: list[dict[str, Any]], max_papers: int = 5) -> str:
-    sections = []
-    for index, match in enumerate(matches[:max_papers], start=1):
-        paper = match["record"]
-        abstract = paper.get("abstract") or "No abstract is stored."
-        sections.append(
-            f"[{index}] {paper.get('title') or 'Untitled'} "
-            f"({paper.get('year') or 'year unknown'}; {paper.get('source') or 'source unknown'})\n"
-            f"Authors: {', '.join(paper.get('authors') or []) or 'not listed'}\n"
-            f"DOI: {paper.get('doi') or 'not available'}\n"
-            f"Abstract: {abstract[:3000]}"
+def _render_sources(sources: list[dict[str, str]]) -> None:
+    if not sources:
+        return
+    st.markdown("**Sources**")
+    for index, src in enumerate(sources, start=1):
+        title = src.get("title") or "(untitled)"
+        url = src.get("url") or ""
+        year = src.get("year")
+        origin = src.get("origin") or ""
+        meta = " · ".join(part for part in (year, origin) if part)
+        suffix = f" ({meta})" if meta else ""
+        if url:
+            st.markdown(f"{index}. [{title}]({url}){suffix}")
+        else:
+            st.markdown(f"{index}. {title} — URL not available{suffix}")
+
+
+def _render_agent_details(message: dict[str, Any]) -> None:
+    domain = message.get("domain")
+    api_called = message.get("api_search_called")
+    trace = message.get("tool_trace") or []
+    sources = message.get("sources") or []
+    chunks = message.get("local_chunks") or []
+    db_update = message.get("db_update")
+
+    if trace:
+        with st.expander("Agent tool trace", expanded=False):
+            for step in trace:
+                st.markdown(f"- `{step['tool']}`: {step['summary']}")
+
+    if domain == "General":
+        st.caption("Mode: General conversation (no domain database search needed)")
+    elif domain is not None and api_called is not None:
+        top_sim = message.get("top_local_similarity")
+        threshold = message.get("similarity_threshold", DEFAULT_LOCAL_SIMILARITY_THRESHOLD)
+        sim_note = (
+            f"Top local similarity: {float(top_sim):.3f} (threshold {float(threshold):.2f})"
+            if top_sim is not None
+            else ""
         )
-    return "\n\n".join(sections)
+        api_badge = (
+            f"Yes (similarity < {float(threshold):.2f})"
+            if api_called
+            else f"No (local similarity >= {float(threshold):.2f})"
+        )
+        parts = [f"Domain: {domain}"]
+        if sim_note:
+            parts.append(sim_note)
+        parts.append(f"API tool called: {api_badge}")
+        st.caption(" | ".join(parts))
+
+    if db_update:
+        st.caption(
+            f"Domain DB update: +{db_update['added_count']} new paper(s), "
+            f"+{db_update['chunks_added']} chunk(s), "
+            f"{db_update['skipped_count']} duplicate(s) skipped "
+            f"(now {db_update['total_papers_in_domain']} papers / {db_update['total_chunks_in_domain']} chunks)."
+        )
+
+    _render_sources(sources)
+
+    if chunks:
+        with st.expander("Retrieved local chunks", expanded=False):
+            st.dataframe(
+                _chunks_table(chunks),
+                hide_index=True,
+                column_config={"URL": st.column_config.LinkColumn("URL")},
+            )
 
 
-try:
-    with ChromaPaperStore() as store:
-        database_count = store.count()
-        stored_records = store.get_records() if database_count else []
-except Exception as exc:
-    st.error(f"Could not open the ResearchMate paper database: {exc}")
-    st.info("Confirm ChromaDB is installed and api_pipeline/chroma_db contains the stored paper collection.")
-    st.stop()
+def _persist_message(message: dict[str, Any]) -> str:
+    with ChatStore() as chat_store:
+        conv_id = st.session_state.get("active_conversation_id")
+        if not conv_id:
+            conv_id = chat_store.create_conversation(primary_domain=message.get("domain"))
+            st.session_state["active_conversation_id"] = conv_id
+        chat_store.append_message(conv_id, message)
+        return conv_id
+
+
+def _clear_pending_question() -> None:
+    st.session_state.pop("pending_domain_question", None)
+    st.session_state.pop("pending_domain", None)
+    st.session_state.pop("pending_domain_routing", None)
+    st.session_state.pop("pending_generic_question", None)
+
+
+if "active_conversation_id" not in st.session_state:
+    with ChatStore() as chat_store:
+        recent = chat_store.list_conversations(limit=1)
+        if recent:
+            latest_id = recent[0]["id"]
+            st.session_state["active_conversation_id"] = latest_id
+            st.session_state["messages"] = chat_store.get_messages(latest_id)
+        else:
+            st.session_state["active_conversation_id"] = None
+            st.session_state["messages"] = []
+elif "messages" not in st.session_state:
+    active_id = st.session_state.get("active_conversation_id")
+    if active_id:
+        with ChatStore() as chat_store:
+            st.session_state["messages"] = chat_store.get_messages(active_id)
+    else:
+        st.session_state["messages"] = []
 
 with st.sidebar:
-    st.subheader("Paper database")
-    st.metric("Stored papers", database_count)
-    available_sources = sorted(
-        {str(record.get("source") or "Unknown") for record in stored_records}
+    st.subheader("Chat history")
+    sidebar_chat_slot = st.container()
+    st.divider()
+    st.subheader("Domain databases")
+    sidebar_stats_slot = st.container()
+    st.divider()
+    top_k_chunks = st.slider("Local chunks to retrieve", min_value=2, max_value=12, value=6)
+    similarity_threshold = st.slider(
+        "Local similarity threshold",
+        min_value=0.40,
+        max_value=0.90,
+        value=DEFAULT_LOCAL_SIMILARITY_THRESHOLD,
+        step=0.05,
+        help="If top local chunk similarity is below this threshold, the agent calls academic APIs.",
     )
-    source_choice = st.selectbox("Limit to source", ["All sources", *available_sources])
-    result_limit = st.slider("Papers to show", min_value=1, max_value=20, value=10)
-    search_online = st.checkbox("Search online sources automatically", value=True)
-    refresh_online = st.checkbox("Refresh online results even for cached questions", value=False)
-    st.caption("Ranking: 70% semantic similarity · 20% keyword overlap · 10% recency")
-    st.caption("Online results are standardized, deduplicated, and saved in this ChromaDB.")
+    allow_api_fallback = st.toggle(
+        "Allow academic API search if needed",
+        value=True,
+        help="When enabled, the agent searches PubMed, arXiv, Crossref, Europe PMC, and OpenAlex whenever top local similarity is below the threshold.",
+    )
 
-if not database_count:
-    st.warning("The paper database is empty. Ask a question with online search enabled to populate it.")
+try:
+    _read_domain_stats()
+except Exception as exc:
+    st.error(
+        f"Could not open the domain paper collections: {exc}",
+        icon=":material/error:",
+    )
+    st.info("Install requirements and confirm api_pipeline/chroma_db is accessible.")
+    st.stop()
 
-for message in st.session_state.get("messages", []):
+for message in st.session_state["messages"]:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
-        if message.get("matches"):
-            st.dataframe(_paper_table(message["matches"]), use_container_width=True, hide_index=True)
-        if message.get("online_status"):
-            st.caption(message["online_status"])
+        if message["role"] == "user" and message.get("domain"):
+            st.caption(f"Domain: {message['domain']}")
+        elif message["role"] == "assistant":
+            _render_agent_details(message)
 
-question = st.chat_input("Ask a research question about the papers in your database…")
-if question:
-    history = st.session_state.setdefault("messages", [])
-    history.append({"role": "user", "content": question})
+new_question = st.chat_input("Ask an academic research question…", submit_mode="disable")
+if new_question:
+    routing = route_query_domain(new_question)
+    if routing["domain"]:
+        st.session_state["pending_domain_question"] = new_question
+        st.session_state["pending_domain"] = routing["domain"]
+        st.session_state["pending_domain_routing"] = routing
+    elif is_generic_query(new_question, has_history=bool(st.session_state["messages"])):
+        st.session_state["pending_generic_question"] = new_question
+    else:
+        st.session_state["pending_domain_question"] = new_question
+        st.session_state["pending_domain"] = None
+        st.session_state["pending_domain_routing"] = routing
+
+pending_generic = st.session_state.get("pending_generic_question")
+pending_question = st.session_state.get("pending_domain_question")
+selected_domain = st.session_state.get("pending_domain")
+
+if pending_generic:
+    history = st.session_state["messages"]
+    prior_history = [dict(item) for item in history if item.get("role") in {"user", "assistant"}]
+    user_record = {"role": "user", "content": pending_generic}
+    history.append(user_record)
+    _persist_message(user_record)
+
     with st.chat_message("user"):
-        st.markdown(question)
-
-    online_status = ""
-    try:
-        with ChromaPaperStore() as store:
-            if search_online:
-                try:
-                    cached = get_cached_online_search(store.client, question)
-                    if cached and not refresh_online:
-                        online_status = (
-                            "Online sources skipped: this exact question was already searched. "
-                            f"Its results are in the database (last searched {cached.get('searched_at', 'previously')})."
-                        )
-                    else:
-                        with st.spinner("Searching PubMed, arXiv, Crossref, Europe PMC, and OpenAlex; saving new records…"):
-                            online_records = search_all_sources(question, max_results=5)
-                            if online_records:
-                                saved = store.upsert_records(online_records)
-                                cache_online_search(store.client, question, saved)
-                                online_status = (
-                                    f"Online search found {len(online_records)} standardized records; "
-                                    f"{saved} unique records were saved or updated in ChromaDB."
-                                )
-                            else:
-                                online_status = "Online search returned no records; the database search will still run."
-                except Exception as online_exc:
-                    online_status = (
-                        "Online lookup was unavailable; searching papers already in your database instead. "
-                        f"Details: {online_exc}"
-                    )
-
-            # A network, cache, or ingestion failure should not prevent use of
-            # papers that are already available in the local collection.
-            database_count = store.count()
-            matches = store.query_papers(
-                question,
-                n_results=database_count,
-                where={"source": source_choice} if source_choice != "All sources" else None,
-            ) if database_count else []
-        ranked = rank_search_results(matches, question, top_n=result_limit)
-        search_error = ""
-    except Exception as exc:
-        ranked = []
-        search_error = str(exc)
+        st.markdown(pending_generic)
 
     with st.chat_message("assistant"):
-        if online_status:
-            st.caption(online_status)
-        if search_error:
-            response_text = "I couldn't search the local paper database. Please check that the Chroma collection is available."
-            st.error(response_text)
-            st.caption(search_error)
-        elif not ranked:
-            response_text = "No matching papers were found in the selected database source."
-            st.info(response_text)
-        else:
-            st.markdown("### Ranked papers")
-            st.dataframe(_paper_table(ranked), use_container_width=True, hide_index=True)
-            groq_key = os.getenv("GROQ_API_KEY")
-            if not groq_key:
-                response_text = (
-                    "I found and ranked papers in your database. To generate an answer "
-                    "from their abstracts, configure GROQ_API_KEY locally; the ranked results above are available now."
-                )
-                st.info(response_text)
-            else:
-                try:
-                    from groq import Groq
-
-                    system_prompt = (
-                        "You are ResearchMate, an academic research assistant. Answer the user's question "
-                        "using the supplied paper records. Prioritize their abstracts, do not invent findings "
-                        "or citations, and state when the records do not contain enough evidence. Cite papers "
-                        "as [1], [2], etc. using the supplied numbering. Distinguish evidence from inference.\n\n"
-                        f"Retrieved papers:\n{_paper_context(ranked)}"
-                    )
-                    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
-                    prior = [
-                        {"role": item["role"], "content": item["content"]}
-                        for item in history[:-1]
-                        if item["role"] in {"user", "assistant"}
-                    ]
-                    completion = Groq(api_key=groq_key).chat.completions.create(
-                        model=model,
-                        messages=[
-                            {"role": "system", "content": system_prompt},
-                            *prior,
-                            {"role": "user", "content": question},
-                        ],
-                        temperature=0.3,
-                        max_completion_tokens=1200,
-                    )
-                    response_text = completion.choices[0].message.content or "No answer text was returned."
-                    st.markdown(response_text)
-                except Exception:
-                    response_text = "The papers were retrieved, but the assistant could not generate a response. Check the local Groq key, model setting, and network access."
-                    st.error(response_text)
-        history.append(
-            {
+        if not os.getenv("GROQ_API_KEY"):
+            error_msg = (
+                "GROQ_API_KEY is not configured. Add it to `api_pipeline/.env` to run the "
+                "ResearchMate agent."
+            )
+            st.error(error_msg)
+            assistant_record: dict[str, Any] = {
                 "role": "assistant",
-                "content": response_text,
-                "matches": ranked,
-                "online_status": online_status,
+                "content": error_msg,
+                "domain": "General",
             }
+            history.append(assistant_record)
+            _persist_message(assistant_record)
+        else:
+            try:
+                with st.spinner("Thinking…"):
+                    agent_result = run_generic_agent(
+                        question=pending_generic,
+                        history=prior_history,
+                    )
+                st.markdown(agent_result.answer)
+                assistant_record = {
+                    "role": "assistant",
+                    "content": agent_result.answer,
+                    "domain": "General",
+                    "local_search_called": False,
+                    "api_search_called": False,
+                    "tool_trace": agent_result.tool_trace,
+                }
+                _render_agent_details(assistant_record)
+                history.append(assistant_record)
+                _persist_message(assistant_record)
+            except Exception as exc:
+                error_msg = f"Agent execution failed: {exc}"
+                st.error(error_msg)
+                assistant_record = {
+                    "role": "assistant",
+                    "content": error_msg,
+                    "domain": "General",
+                }
+                history.append(assistant_record)
+                _persist_message(assistant_record)
+
+    _clear_pending_question()
+
+if pending_question and not selected_domain:
+    with st.chat_message("user"):
+        st.markdown(pending_question)
+    routing = st.session_state.get("pending_domain_routing", {})
+    candidates = routing.get("candidates", [])
+    if candidates:
+        candidate_text = ", ".join(
+            f"{item['domain']} ({', '.join(item['matched_keywords'])})"
+            for item in candidates
+        )
+        st.warning(
+            f"The question is unclear or spans multiple domains. Possible matches: {candidate_text}."
+        )
+    else:
+        st.warning("Could not confidently match this question to a domain. Pick one to continue.")
+    with st.form("choose_research_domain"):
+        manual_domain = st.selectbox("Select domain database", list(DOMAIN_COLLECTIONS))
+        submitted = st.form_submit_button("Search this domain", width="stretch")
+    if submitted:
+        st.session_state["pending_domain"] = manual_domain
+        st.rerun()
+
+if pending_question and selected_domain:
+    history = st.session_state["messages"]
+    prior_history = [
+        {"role": item["role"], "content": item["content"]}
+        for item in history
+        if item.get("role") in {"user", "assistant"}
+    ]
+    user_record = {"role": "user", "content": pending_question, "domain": selected_domain}
+    history.append(user_record)
+    _persist_message(user_record)
+
+    with st.chat_message("user"):
+        st.markdown(pending_question)
+        st.caption(f"Domain: {selected_domain}")
+
+    with st.chat_message("assistant"):
+        if not os.getenv("GROQ_API_KEY"):
+            error_msg = (
+                "GROQ_API_KEY is not configured. Add it to `api_pipeline/.env` to run the "
+                "tool-calling ResearchMate agent."
+            )
+            st.error(error_msg)
+            assistant_record: dict[str, Any] = {
+                "role": "assistant",
+                "content": error_msg,
+                "domain": selected_domain,
+            }
+            history.append(assistant_record)
+            _persist_message(assistant_record)
+        else:
+            try:
+                with st.status(":shimmer[Running ResearchMate agent]", type="compact") as status:
+                    agent_result = run_research_agent(
+                        question=pending_question,
+                        domain=selected_domain,
+                        history=prior_history,
+                        allow_api_search=allow_api_fallback,
+                        n_local_chunks=top_k_chunks,
+                        similarity_threshold=similarity_threshold,
+                    )
+                    for step in agent_result.tool_trace:
+                        with st.status(step["tool"], type="step", state="complete"):
+                            st.write(step["summary"])
+                    status.update(
+                        label=(
+                            f"Completed ({selected_domain}; "
+                            f"API called: {'Yes' if agent_result.api_search_called else 'No'})"
+                        ),
+                        state="complete",
+                    )
+
+                st.markdown(agent_result.answer)
+                assistant_record = {
+                    "role": "assistant",
+                    "content": agent_result.answer,
+                    "domain": agent_result.domain,
+                    "local_search_called": agent_result.local_search_called,
+                    "api_search_called": agent_result.api_search_called,
+                    "top_local_similarity": agent_result.top_local_similarity,
+                    "similarity_threshold": agent_result.similarity_threshold,
+                    "local_chunks": agent_result.local_chunks,
+                    "api_papers": agent_result.api_papers,
+                    "db_update": agent_result.db_update,
+                    "sources": agent_result.sources,
+                    "tool_trace": agent_result.tool_trace,
+                }
+                _render_agent_details(assistant_record)
+                history.append(assistant_record)
+                _persist_message(assistant_record)
+            except Exception as exc:
+                error_msg = f"Agent execution failed: {exc}"
+                st.error(error_msg)
+                assistant_record = {
+                    "role": "assistant",
+                    "content": error_msg,
+                    "domain": selected_domain,
+                }
+                history.append(assistant_record)
+                _persist_message(assistant_record)
+
+    _clear_pending_question()
+
+with sidebar_chat_slot:
+    if st.button("New chat", icon=":material/add:", width="stretch"):
+        st.session_state["active_conversation_id"] = None
+        st.session_state["messages"] = []
+        _clear_pending_question()
+        st.rerun()
+
+    with ChatStore() as chat_store:
+        conversations = chat_store.list_conversations(limit=50)
+        active_id = st.session_state.get("active_conversation_id")
+        if conversations:
+            conv_by_id = {conv["id"]: conv for conv in conversations}
+            conv_ids = list(conv_by_id)
+            selected_index = conv_ids.index(active_id) if active_id in conv_by_id else None
+            chosen_id = st.selectbox(
+                "Saved chats",
+                options=conv_ids,
+                index=selected_index,
+                placeholder="Select a saved chat…",
+                key=f"chat_select_{active_id or 'new'}",
+                format_func=lambda cid: f"{conv_by_id[cid]['title']} ({conv_by_id[cid]['message_count']})",
+            )
+            if chosen_id and chosen_id != active_id:
+                st.session_state["active_conversation_id"] = chosen_id
+                st.session_state["messages"] = chat_store.get_messages(chosen_id)
+                _clear_pending_question()
+                st.rerun()
+
+        if active_id and any(conv["id"] == active_id for conv in conversations):
+            markdown_export = chat_store.export_markdown(active_id)
+            with st.container(horizontal=True):
+                st.download_button(
+                    "Export",
+                    data=markdown_export,
+                    file_name=f"researchmate_chat_{active_id[:8]}.md",
+                    mime="text/markdown",
+                    icon=":material/download:",
+                    width="stretch",
+                )
+                if st.button("Delete", icon=":material/delete:", width="stretch"):
+                    chat_store.delete_conversation(active_id)
+                    remaining = chat_store.list_conversations(limit=1)
+                    if remaining:
+                        next_id = remaining[0]["id"]
+                        st.session_state["active_conversation_id"] = next_id
+                        st.session_state["messages"] = chat_store.get_messages(next_id)
+                    else:
+                        st.session_state["active_conversation_id"] = None
+                        st.session_state["messages"] = []
+                    _clear_pending_question()
+                    st.rerun()
+
+with sidebar_stats_slot:
+    for domain, counts in _read_domain_stats().items():
+        st.metric(
+            label=domain,
+            value=f"{counts['papers']} papers",
+            delta=f"{counts['chunks']} chunks",
+            delta_color="off",
+            border=True,
         )

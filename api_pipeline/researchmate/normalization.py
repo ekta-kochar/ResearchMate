@@ -93,7 +93,7 @@ def standardize_paper_record(record: dict[str, Any]) -> dict[str, Any]:
     paper["query"] = _clean_text(paper.get("query")) or ""
     paper["source"] = _clean_text(paper.get("source")) or ""
 
-    for field in ("source_id", "title", "abstract", "url"):
+    for field in ("source_id", "title", "abstract", "url", "domain"):
         paper[field] = _clean_text(paper.get(field))
     author_values = paper.get("authors")
     if not isinstance(author_values, (list, tuple, set)):

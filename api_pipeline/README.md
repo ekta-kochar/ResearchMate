@@ -22,19 +22,39 @@ api_pipeline/
 │   ├── enrichment.py
 │   ├── deduplication.py
 │   ├── vector_store.py
+│   ├── domains.py
+│   ├── rag_index.py
+│   ├── tools.py
+│   ├── agent.py
+│   ├── chat_store.py
+│   ├── online_cache.py
+│   ├── ranking.py
 │   └── tests/
 │       ├── test_api_adapters.py
+│       ├── test_app_ui.py
+│       ├── test_chat_store.py
 │       ├── test_deduplication.py
+│       ├── test_domains.py
 │       ├── test_enrichment.py
 │       ├── test_export.py
 │       ├── test_normalization.py
+│       ├── test_pipeline.py
+│       ├── test_rag_index.py
 │       ├── test_schema.py
-│       ├── test_vector_store.py
-│       └── test_pipeline.py
+│       ├── test_tools_and_agent.py
+│       └── test_vector_store.py
+├── app.py
+├── view_chroma.py
+├── build_rag_index.py
+├── migrate_domain_databases.py
 ├── run_example.py
 ├── run_25_queries.py
-├── app.py
+├── run_full_flow_tests.py
+├── DOMAIN_TASKS_REPORT.md
+├── PART2_TEST_NOTES.md
+├── PROJECT_PROGRESS_REPORT.md
 ├── requirements-app.txt
+├── requirements-viewer.txt
 ├── requirements.txt
 └── README.md
 ```
@@ -143,24 +163,33 @@ so records are upserted into `api_pipeline/chroma_db`.
 
 ### Run the ResearchMate prototype
 
-The chat prototype combines the local paper collection with the teammate's
-chat interface and weighted ranking approach. It searches the existing
-`researchmate_papers` collection, reranks the retrieved records using 70%
-semantic similarity, 20% keyword overlap, and 10% recency, then displays the
-ranked papers. If a Groq key is configured, it also drafts an answer using the
-top five records' abstracts and asks the model to cite them as `[1]`, `[2]`,
-and so on. Without a key, paper search and ranking still work.
+The chat prototype combines domain routing, generic/follow-up handling, a
+chunk-based RAG index, a `0.70` similarity threshold gate, and a tool-calling
+Groq agent:
 
-By default, each new question is also searched across PubMed, arXiv, Crossref,
-Europe PMC, and OpenAlex. Returned records pass through the existing
-standardization, abstract recovery, and deduplication pipeline, then are
-upserted into `researchmate_papers` before the local search and ranking run.
-The source APIs used here do not require user API keys. A second Chroma
-collection, `researchmate_online_query_cache`, remembers successful exact
-queries so the same question does not repeat all five online searches. The
-app still searches ChromaDB locally each time. Use **Refresh online results
-even for cached questions** in the sidebar to bypass that cache; turn off
-**Search online sources automatically** to use only the local database.
+1. Checks whether a prompt is a generic greeting/summary/follow-up (`is_generic_query`);
+   if so, `run_generic_agent` answers directly from conversation history without
+   prompting for a domain.
+2. Otherwise routes the question to one of the three domain databases
+   (`Biomedical AI`, `NLP/LLM`, or `Cybersecurity`), asking the user to pick a
+   domain if unclear or multi-domain.
+3. Always calls `search_local_domain_index` first against that domain's
+   chunk index (`*_chunks`).
+4. Evaluates the top chunk cosine similarity against the threshold (default
+   `0.70`, adjustable in the sidebar):
+   - If `top_similarity >= 0.70`, the agent answers solely from local chunks
+     (citing paper titles and URLs) and does not call external APIs.
+   - If `top_similarity < 0.70` (and online fallback is enabled), the agent calls
+     `search_academic_apis` across PubMed, arXiv, Crossref, Europe PMC, and
+     OpenAlex, cleans records into Part 1 format, skips papers with an existing
+     DOI or title, saves new papers and chunk embeddings into the selected domain
+     database and index, and explicitly displays `API tool called: Yes / No`.
+
+Build or refresh the chunk RAG indexes for all three domains from this folder:
+
+```powershell
+python build_rag_index.py
+```
 
 Install the app dependencies from this folder:
 
@@ -168,7 +197,7 @@ Install the app dependencies from this folder:
 python -m pip install -r requirements-app.txt
 ```
 
-Optionally create `api_pipeline/.env` with your own Groq credentials:
+Create `api_pipeline/.env` with your own Groq credentials:
 
 ```text
 GROQ_API_KEY=your_key_here
@@ -181,23 +210,56 @@ The `.env` file is ignored by Git. Then launch the app:
 python -m streamlit run app.py
 ```
 
-The app writes newly retrieved online records and exact-query cache entries to
-ChromaDB. It does not delete records. Its ranking formula is a first prototype
-and should be checked against manually judged queries before being treated as
-validated.
+The app writes newly retrieved API records and chunk embeddings only to the
+selected domain collections, and persists all agent conversations locally in
+`api_pipeline/chat_history.db` (SQLite, excluded from Git). Saved chats can be
+resumed, exported as Markdown, or deleted from the sidebar. It does not delete
+paper records. See `PART2_TEST_NOTES.md` for Task 1–8 end-to-end verification
+results and known limitations.
+
+### Domain databases and question routing
+
+ResearchMate has three domain collections in the same persistent ChromaDB:
+
+- `researchmate_domain_biomedical_ai`
+- `researchmate_domain_nlp_llm`
+- `researchmate_domain_cybersecurity`
+
+Each domain paper record carries a `domain` value. The app uses a transparent
+keyword vocabulary to route clear questions. If there is no strong match or
+the question overlaps multiple domains, it asks the user to choose a domain.
+Search, online ingestion, and query caching then use only that domain's
+collection. The original `researchmate_papers` collection is preserved.
+
+Preview how existing papers would be classified from this folder:
+
+```powershell
+python migrate_domain_databases.py
+```
+
+Apply the migration (safe to rerun; it upserts into the domain collections and
+never deletes or edits the original collection):
+
+```powershell
+python migrate_domain_databases.py --apply
+```
+
+The 31 legacy climate/agriculture records remain in `researchmate_papers`; the
+three domain collections and their chunk RAG indexes (`*_chunks`) are populated
+from domain-matched queries and live API updates. See `DOMAIN_TASKS_REPORT.md`
+and `PROJECT_PROGRESS_REPORT.md` for mentor-ready summaries.
 
 ## Verification results
 
-- The last verified offline suite passed: **31 tests** covering adapters,
-  schema, standardization, abstract recovery, deduplication, CSV export, and
-  Chroma persistence/upsert/query behavior. Two pipeline orchestration tests
-  have since been added and still need a run.
-- A live search smoke check returned one record from each of PubMed, arXiv,
-  Crossref, Europe PMC, and OpenAlex. The five returned records had abstracts
-  and provenance.
-- The Chroma persistence tests use a deterministic local test embedder. A
-  separate temporary-database smoke check also succeeded with Chroma's default
-  embedding model and semantic query.
+- The offline suite passed: **53 tests** covering adapters, schema,
+  standardization, abstract recovery, deduplication, CSV export, Chroma
+  persistence, domain routing, generic/follow-up detection, chunk-based RAG
+  indexing, API search + domain DB updates, tool-calling agent behavior with the
+  `0.70` similarity threshold, persistent SQLite chat storage (`ChatStore`), and
+  Streamlit `AppTest` UI checks.
+- End-to-end live verification (`python run_full_flow_tests.py`) tested sample
+  questions across all three domains; see `PART2_TEST_NOTES.md` for counts,
+  results, and open issues.
 
 Run the tests from this folder with:
 

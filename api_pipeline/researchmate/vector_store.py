@@ -40,7 +40,7 @@ def _document_text(record: dict[str, Any]) -> str:
 
 def _metadata(record: dict[str, Any]) -> dict[str, str | int | float | bool]:
     metadata: dict[str, str | int | float | bool] = {}
-    for field in ("canonical_id", "source", "source_id", "title", "year", "doi", "url", "query"):
+    for field in ("canonical_id", "source", "source_id", "title", "year", "doi", "url", "query", "domain"):
         value = record.get(field)
         if value is not None and value != "":
             metadata[field] = value
@@ -58,7 +58,7 @@ class ChromaPaperStore:
 
     def __init__(
         self,
-        persist_directory: str | Path = DEFAULT_PERSIST_DIRECTORY,
+        persist_directory: str | Path | None = None,
         collection_name: str = DEFAULT_COLLECTION_NAME,
         embedding_function: Callable[..., Any] | None = None,
     ) -> None:
@@ -70,7 +70,8 @@ class ChromaPaperStore:
                 "'python -m pip install -r requirements.txt'."
             ) from exc
 
-        self.persist_directory = Path(persist_directory).expanduser().resolve()
+        base_dir = DEFAULT_PERSIST_DIRECTORY if persist_directory is None else persist_directory
+        self.persist_directory = Path(base_dir).expanduser().resolve()
         self.persist_directory.mkdir(parents=True, exist_ok=True)
         self.collection_name = collection_name
         self.client = chromadb.PersistentClient(path=str(self.persist_directory))

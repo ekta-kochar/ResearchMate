@@ -1,4 +1,4 @@
-"""ResearchMate academic search utilities."""
+"""ResearchMate academic search, RAG indexing, and agent utilities."""
 
 from .api_01_pubmed import search_pubmed
 from .api_02_arxiv import search_arxiv
@@ -17,6 +17,33 @@ from .normalization import standardize_paper_record, standardize_paper_records
 from .enrichment import recover_missing_abstracts
 from .deduplication import deduplicate_paper_records
 from .vector_store import ChromaPaperStore
+from .domains import (
+    DOMAIN_COLLECTIONS,
+    DOMAIN_KEYWORDS,
+    classify_paper_domain,
+    is_generic_query,
+    route_query_domain,
+    score_domains,
+)
+from .rag_index import (
+    DOMAIN_CHUNK_COLLECTIONS,
+    ChromaChunkIndex,
+    build_all_domain_indexes,
+    chunk_paper_record,
+    get_chunk_collection_name,
+)
+from .tools import (
+    search_academic_apis_tool,
+    search_local_domain_index,
+    update_domain_database,
+)
+from .agent import (
+    DEFAULT_LOCAL_SIMILARITY_THRESHOLD,
+    AgentResult,
+    run_generic_agent,
+    run_research_agent,
+)
+from .chat_store import DEFAULT_CHAT_DB_PATH, ChatStore
 
 __all__ = [
     "search_pubmed",
@@ -36,4 +63,24 @@ __all__ = [
     "recover_missing_abstracts",
     "deduplicate_paper_records",
     "ChromaPaperStore",
+    "DOMAIN_COLLECTIONS",
+    "DOMAIN_KEYWORDS",
+    "classify_paper_domain",
+    "is_generic_query",
+    "route_query_domain",
+    "score_domains",
+    "DOMAIN_CHUNK_COLLECTIONS",
+    "ChromaChunkIndex",
+    "build_all_domain_indexes",
+    "chunk_paper_record",
+    "get_chunk_collection_name",
+    "search_local_domain_index",
+    "search_academic_apis_tool",
+    "update_domain_database",
+    "DEFAULT_LOCAL_SIMILARITY_THRESHOLD",
+    "AgentResult",
+    "run_generic_agent",
+    "run_research_agent",
+    "DEFAULT_CHAT_DB_PATH",
+    "ChatStore",
 ]

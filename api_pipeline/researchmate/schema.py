@@ -23,6 +23,7 @@ EXTENDED_PAPER_FIELDS = (
     "identifiers",
     "provenance",
     "metadata_conflicts",
+    "domain",
 )
 
 PROVENANCE_ENTRY_FIELDS = frozenset(
@@ -41,6 +42,7 @@ OPTIONAL_TEXT_FIELDS = (
     "doi",
     "url",
     "canonical_id",
+    "domain",
 )
 
 

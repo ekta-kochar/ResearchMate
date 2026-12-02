@@ -65,7 +65,7 @@ def _merge_records(primary: dict[str, Any], secondary: dict[str, Any]) -> None:
             if entry not in current:
                 current.append(dict(entry))
 
-    for field in ("title", "abstract", "year", "doi", "url"):
+    for field in ("title", "abstract", "year", "doi", "url", "domain"):
         current, incoming = primary.get(field), secondary.get(field)
         if not current and incoming:
             primary[field] = incoming
