@@ -170,9 +170,12 @@ Groq agent:
 1. Checks whether a prompt is a generic greeting/summary/follow-up (`is_generic_query`);
    if so, `run_generic_agent` answers directly from conversation history without
    prompting for a domain.
-2. Otherwise routes the question to one of the three domain databases
-   (`Biomedical AI`, `NLP/LLM`, or `Cybersecurity`), asking the user to pick a
-   domain if unclear or multi-domain.
+2. Otherwise routes the question to one of the configured domain databases
+   (default: `Biomedical AI`, `NLP/LLM`, `Cybersecurity`), asking the user to
+   pick an existing domain or **create a new domain** if unclear or out-of-domain.
+   When creating a new domain, `find_similar_domains` checks for overlap with
+   existing domains and displays an **"Are you sure?"** confirmation prompt
+   before persisting custom domains in `chroma_db/domains_config.json`.
 3. Always calls `search_local_domain_index` first against that domain's
    chunk index (`*_chunks`).
 4. Evaluates the top chunk cosine similarity against the threshold (default
@@ -251,12 +254,12 @@ and `PROJECT_PROGRESS_REPORT.md` for mentor-ready summaries.
 
 ## Verification results
 
-- The offline suite passed: **53 tests** covering adapters, schema,
+- The offline suite passed: **56 tests** covering adapters, schema,
   standardization, abstract recovery, deduplication, CSV export, Chroma
-  persistence, domain routing, generic/follow-up detection, chunk-based RAG
-  indexing, API search + domain DB updates, tool-calling agent behavior with the
-  `0.70` similarity threshold, persistent SQLite chat storage (`ChatStore`), and
-  Streamlit `AppTest` UI checks.
+  persistence, domain routing, dynamic domain creation + similarity checking,
+  generic/follow-up detection, chunk-based RAG indexing, API search + domain DB
+  updates, tool-calling agent behavior with the `0.70` similarity threshold,
+  persistent SQLite chat storage (`ChatStore`), and Streamlit `AppTest` UI checks.
 - End-to-end live verification (`python run_full_flow_tests.py`) tested sample
   questions across all three domains; see `PART2_TEST_NOTES.md` for counts,
   results, and open issues.

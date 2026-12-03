@@ -134,6 +134,70 @@ class TestResearchMateAppUI(unittest.TestCase):
             self.assertGreaterEqual(len(at.warning), 1)
             self.assertGreaterEqual(len(at.selectbox), 1)
 
+    def test_create_new_domain_shows_are_you_sure_for_similar_name_and_allows_distinct(self):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir, patch(
+            "researchmate.vector_store.DEFAULT_PERSIST_DIRECTORY", Path(tmp_dir)
+        ), patch(
+            "researchmate.rag_index.DEFAULT_PERSIST_DIRECTORY", Path(tmp_dir)
+        ), patch(
+            "researchmate.chat_store.DEFAULT_CHAT_DB_PATH", Path(tmp_dir) / "chat_history.db"
+        ), patch(
+            "researchmate.domains.DEFAULT_DOMAINS_PATH", Path(tmp_dir) / "domains_config.json"
+        ), patch.dict(
+            "os.environ", {"GROQ_API_KEY": "test-key"}
+        ), patch(
+            "researchmate.run_research_agent"
+        ) as mock_agent:
+            mock_agent.return_value = AgentResult(
+                answer="Quantum batteries use collective entanglement to charge faster [1].",
+                domain="Quantum Batteries",
+                local_search_called=True,
+                api_search_called=True,
+                top_local_similarity=0.0,
+                similarity_threshold=0.70,
+                sources=[
+                    {
+                        "title": "Quantum Battery Survey",
+                        "url": "https://example.org/qbat",
+                        "doi": "10.1000/qbat",
+                        "year": "2026",
+                        "source": "OpenAlex",
+                        "origin": "Academic API search",
+                    }
+                ],
+                tool_trace=[
+                    {
+                        "tool": "search_academic_apis",
+                        "arguments": {"query": "How do quantum batteries work?"},
+                        "summary": "Fetched 1 paper(s); added 1 new paper(s).",
+                    }
+                ],
+            )
+
+            at = AppTest.from_file(APP_PATH, default_timeout=15).run()
+            at.chat_input[0].set_value("How do quantum batteries work?").run()
+            self.assertFalse(at.exception)
+
+            # Proposing a domain similar to Biomedical AI should trigger "Are you sure?"
+            at.text_input[0].input("AI in Medicine")
+            check_btn = next(b for b in at.button if "Check & create domain" in b.label)
+            check_btn.click().run()
+            self.assertFalse(at.exception)
+            warnings_text = "\n".join(w.value for w in at.warning)
+            self.assertIn("Biomedical AI", warnings_text)
+            self.assertTrue(any("Yes, create 'AI in Medicine'" in b.label for b in at.button))
+
+            # Cancel, then create a genuinely distinct new domain ("Quantum Batteries")
+            cancel_btn = next(b for b in at.button if b.label == "Cancel")
+            cancel_btn.click().run()
+            at.text_input[0].input("Quantum Batteries")
+            check_btn = next(b for b in at.button if "Check & create domain" in b.label)
+            check_btn.click().run()
+            self.assertFalse(at.exception)
+            markdown_text = "\n".join(el.value for el in at.markdown)
+            self.assertIn("Quantum batteries use collective entanglement", markdown_text)
+            self.assertTrue((Path(tmp_dir) / "domains_config.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

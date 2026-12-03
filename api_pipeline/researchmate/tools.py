@@ -8,7 +8,7 @@ import re
 from typing import Any, Callable
 
 from .deduplication import deduplicate_paper_records
-from .domains import DOMAIN_COLLECTIONS
+from .domains import get_domain_collections
 from .normalization import standardize_paper_record, standardize_paper_records
 from .pipeline_20 import SEARCHERS
 from .rag_index import ChromaChunkIndex, get_chunk_collection_name
@@ -26,17 +26,19 @@ def search_local_domain_index(
     n_results: int = 5,
     persist_directory: str | Path = DEFAULT_PERSIST_DIRECTORY,
     embedding_function: Callable[..., Any] | None = None,
+    domains_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Search the selected domain's chunk RAG index and return top chunks."""
-    if domain not in DOMAIN_COLLECTIONS:
+    collections = get_domain_collections(domains_path)
+    if domain not in collections:
         raise ValueError(
-            f"Unknown domain '{domain}'. Available: {', '.join(DOMAIN_COLLECTIONS)}"
+            f"Unknown domain '{domain}'. Available: {', '.join(collections)}"
         )
     if not query or not query.strip():
         raise ValueError("Search query must not be empty.")
 
-    paper_collection = DOMAIN_COLLECTIONS[domain]
-    chunk_collection = get_chunk_collection_name(domain)
+    paper_collection = collections[domain]
+    chunk_collection = get_chunk_collection_name(domain, domains_path=domains_path)
 
     with ChromaPaperStore(
         persist_directory=persist_directory,
@@ -68,15 +70,17 @@ def update_domain_database(
     records: list[dict[str, Any]],
     persist_directory: str | Path = DEFAULT_PERSIST_DIRECTORY,
     embedding_function: Callable[..., Any] | None = None,
+    domains_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Add new papers to a domain DB and chunk index, skipping existing DOI/title."""
-    if domain not in DOMAIN_COLLECTIONS:
+    collections = get_domain_collections(domains_path)
+    if domain not in collections:
         raise ValueError(
-            f"Unknown domain '{domain}'. Available: {', '.join(DOMAIN_COLLECTIONS)}"
+            f"Unknown domain '{domain}'. Available: {', '.join(collections)}"
         )
 
-    paper_collection = DOMAIN_COLLECTIONS[domain]
-    chunk_collection = get_chunk_collection_name(domain)
+    paper_collection = collections[domain]
+    chunk_collection = get_chunk_collection_name(domain, domains_path=domains_path)
 
     with ChromaPaperStore(
         persist_directory=persist_directory,
@@ -181,13 +185,15 @@ def search_academic_apis_tool(
     persist_directory: str | Path = DEFAULT_PERSIST_DIRECTORY,
     embedding_function: Callable[..., Any] | None = None,
     searcher: Callable[..., list[dict[str, Any]]] | None = None,
+    domains_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Run Part 1 academic API search, clean papers, and update the domain DB."""
     if not query or not query.strip():
         raise ValueError("Search query must not be empty.")
-    if domain not in DOMAIN_COLLECTIONS:
+    collections = get_domain_collections(domains_path)
+    if domain not in collections:
         raise ValueError(
-            f"Unknown domain '{domain}'. Available: {', '.join(DOMAIN_COLLECTIONS)}"
+            f"Unknown domain '{domain}'. Available: {', '.join(collections)}"
         )
 
     fetch = searcher or _parallel_academic_search
@@ -205,6 +211,7 @@ def search_academic_apis_tool(
         records=cleaned_records,
         persist_directory=persist_directory,
         embedding_function=embedding_function,
+        domains_path=domains_path,
     )
 
     return {

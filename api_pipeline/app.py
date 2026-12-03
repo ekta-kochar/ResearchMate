@@ -12,15 +12,18 @@ from dotenv import load_dotenv
 
 from researchmate import (
     DEFAULT_LOCAL_SIMILARITY_THRESHOLD,
-    DOMAIN_CHUNK_COLLECTIONS,
-    DOMAIN_COLLECTIONS,
     ChatStore,
     ChromaChunkIndex,
     ChromaPaperStore,
+    find_similar_domains,
+    get_domain_chunk_collections,
+    get_domain_collections,
     is_generic_query,
+    register_domain,
     route_query_domain,
     run_generic_agent,
     run_research_agent,
+    suggest_domain_keywords,
 )
 
 load_dotenv(Path(__file__).with_name(".env"))
@@ -39,8 +42,9 @@ st.caption(
 
 def _read_domain_stats() -> dict[str, dict[str, int]]:
     stats: dict[str, dict[str, int]] = {}
-    for domain, paper_collection in DOMAIN_COLLECTIONS.items():
-        chunk_collection = DOMAIN_CHUNK_COLLECTIONS[domain]
+    chunk_collections = get_domain_chunk_collections()
+    for domain, paper_collection in get_domain_collections().items():
+        chunk_collection = chunk_collections[domain]
         with ChromaPaperStore(collection_name=paper_collection) as paper_store, ChromaChunkIndex(
             collection_name=chunk_collection
         ) as chunk_index:
@@ -153,6 +157,7 @@ def _clear_pending_question() -> None:
     st.session_state.pop("pending_domain", None)
     st.session_state.pop("pending_domain_routing", None)
     st.session_state.pop("pending_generic_question", None)
+    st.session_state.pop("pending_new_domain_confirm", None)
 
 
 if "active_conversation_id" not in st.session_state:
@@ -302,12 +307,105 @@ if pending_question and not selected_domain:
         )
     else:
         st.warning("Could not confidently match this question to a domain. Pick one to continue.")
+    domain_collections = get_domain_collections()
     with st.form("choose_research_domain"):
-        manual_domain = st.selectbox("Select domain database", list(DOMAIN_COLLECTIONS))
+        manual_domain = st.selectbox("Select domain database", list(domain_collections))
         submitted = st.form_submit_button("Search this domain", width="stretch")
     if submitted:
+        st.session_state.pop("pending_new_domain_confirm", None)
         st.session_state["pending_domain"] = manual_domain
         st.rerun()
+
+    confirm_state = st.session_state.get("pending_new_domain_confirm")
+    with st.expander(
+        "Or create a new domain database",
+        icon=":material/add_circle:",
+        expanded=bool(confirm_state),
+    ):
+        with st.form("create_new_domain_form"):
+            new_domain_name = st.text_input(
+                "New domain name",
+                placeholder="e.g., Quantum Computing, Climate and Agriculture",
+            )
+            new_domain_keywords = st.text_input(
+                "Routing keywords (optional, comma-separated)",
+                placeholder="Leave blank to auto-generate keywords from the domain and question",
+            )
+            create_clicked = st.form_submit_button("Check & create domain", width="stretch")
+
+        if create_clicked:
+            clean_new_name = " ".join((new_domain_name or "").strip().split())
+            if len(clean_new_name) < 2:
+                st.error("Enter a domain name (at least 2 characters).")
+            else:
+                parsed_kw = [k.strip() for k in new_domain_keywords.split(",") if k.strip()]
+                similar = find_similar_domains(clean_new_name, keywords=parsed_kw)
+                exact_match = next(
+                    (item["domain"] for item in similar if item["similarity"] >= 1.0),
+                    None,
+                )
+                if exact_match:
+                    st.error(
+                        f"Domain **{exact_match}** already exists. Select it in the dropdown above."
+                    )
+                elif similar:
+                    st.session_state["pending_new_domain_confirm"] = {
+                        "name": clean_new_name,
+                        "keywords": parsed_kw,
+                        "similar": similar,
+                    }
+                    st.rerun()
+                else:
+                    final_kw = parsed_kw or suggest_domain_keywords(
+                        clean_new_name, question=pending_question
+                    )
+                    created = register_domain(clean_new_name, keywords=final_kw)
+                    st.session_state.pop("pending_new_domain_confirm", None)
+                    st.session_state["pending_domain"] = created["domain"]
+                    st.rerun()
+
+        if confirm_state:
+            similar_lines = "\n".join(
+                f"- **{item['domain']}** ({item['reason']})"
+                for item in confirm_state["similar"]
+            )
+            st.warning(
+                f"**{confirm_state['name']}** resembles existing domain(s):\n"
+                f"{similar_lines}\n\n"
+                "Creating a separate database will split related papers across collections.",
+                title="Are you sure?",
+                icon=":material/warning:",
+            )
+            top_existing = confirm_state["similar"][0]["domain"]
+            with st.container(horizontal=True):
+                if st.button(
+                    f"Yes, create '{confirm_state['name']}'",
+                    type="primary",
+                    icon=":material/check:",
+                    key="confirm_create_new_domain",
+                ):
+                    final_kw = confirm_state["keywords"] or suggest_domain_keywords(
+                        confirm_state["name"], question=pending_question
+                    )
+                    created = register_domain(confirm_state["name"], keywords=final_kw)
+                    st.session_state.pop("pending_new_domain_confirm", None)
+                    st.session_state["pending_domain"] = created["domain"]
+                    st.rerun()
+                if st.button(
+                    f"Use '{top_existing}' instead",
+                    icon=":material/arrow_forward:",
+                    key="use_similar_existing_domain",
+                ):
+                    st.session_state.pop("pending_new_domain_confirm", None)
+                    st.session_state["pending_domain"] = top_existing
+                    st.rerun()
+                if st.button(
+                    "Cancel",
+                    icon=":material/close:",
+                    key="cancel_create_new_domain",
+                ):
+                    st.session_state.pop("pending_new_domain_confirm", None)
+                    st.rerun()
 
 if pending_question and selected_domain:
     history = st.session_state["messages"]

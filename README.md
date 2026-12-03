@@ -14,7 +14,7 @@ with persistent **SQLite** chat history.
 ResearchMate/
 ├── api_pipeline/                     # Core Python package, RAG agent, and Streamlit UI
 │   ├── researchmate/                 # API clients, schema, RAG index, tools, agent, chat store
-│   │   └── tests/                    # 53 offline unit and Streamlit AppTest checks
+│   │   └── tests/                    # 56 offline unit and Streamlit AppTest checks
 │   ├── app.py                        # Streamlit domain-routed RAG chat interface
 │   ├── view_chroma.py                # Read-only ChromaDB record browser
 │   ├── build_rag_index.py            # Build/refresh domain chunk RAG indexes

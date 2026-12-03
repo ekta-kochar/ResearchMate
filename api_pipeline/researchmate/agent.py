@@ -9,7 +9,7 @@ from pathlib import Path
 import time
 from typing import Any, Callable
 
-from .domains import DOMAIN_COLLECTIONS
+from .domains import get_domain_collections
 from .tools import search_academic_apis_tool, search_local_domain_index
 from .vector_store import DEFAULT_PERSIST_DIRECTORY
 
@@ -251,11 +251,13 @@ def run_research_agent(
     llm_client: Any | None = None,
     model: str | None = None,
     api_searcher: Callable[..., list[dict[str, Any]]] | None = None,
+    domains_path: str | Path | None = None,
 ) -> AgentResult:
     """Run the tool-calling ResearchMate agent for one domain-routed question."""
-    if domain not in DOMAIN_COLLECTIONS:
+    collections = get_domain_collections(domains_path)
+    if domain not in collections:
         raise ValueError(
-            f"Unknown domain '{domain}'. Available: {', '.join(DOMAIN_COLLECTIONS)}"
+            f"Unknown domain '{domain}'. Available: {', '.join(collections)}"
         )
     if not question or not question.strip():
         raise ValueError("Question must not be empty.")
@@ -368,6 +370,7 @@ def run_research_agent(
                 n_results=n_local_chunks,
                 persist_directory=persist_directory,
                 embedding_function=embedding_function,
+                domains_path=domains_path,
             )
             _apply_local_payload(local_payload, question, n_local_chunks)
             messages.append(
@@ -393,6 +396,7 @@ def run_research_agent(
                 persist_directory=persist_directory,
                 embedding_function=embedding_function,
                 searcher=api_searcher,
+                domains_path=domains_path,
             )
             _apply_api_payload(api_payload, question)
             messages.append(
@@ -440,6 +444,7 @@ def run_research_agent(
                     n_results=top_k,
                     persist_directory=persist_directory,
                     embedding_function=embedding_function,
+                    domains_path=domains_path,
                 )
                 _apply_local_payload(payload, search_query, top_k)
                 tool_output = json.dumps(
@@ -459,6 +464,7 @@ def run_research_agent(
                     persist_directory=persist_directory,
                     embedding_function=embedding_function,
                     searcher=api_searcher,
+                    domains_path=domains_path,
                 )
                 _apply_api_payload(payload, api_query)
                 tool_output = json.dumps(_compact_api_for_llm(payload), ensure_ascii=False)

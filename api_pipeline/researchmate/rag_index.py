@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
-from .domains import DOMAIN_COLLECTIONS
+from .domains import DOMAIN_COLLECTIONS, get_domain_collections
 from .vector_store import DEFAULT_PERSIST_DIRECTORY, ChromaPaperStore, _paper_id
 
 DOMAIN_CHUNK_COLLECTIONS: dict[str, str] = {
@@ -116,13 +116,27 @@ def chunk_paper_record(
     return payloads
 
 
-def get_chunk_collection_name(domain: str) -> str:
+def get_domain_chunk_collections(
+    domains_path: str | Path | None = None,
+) -> dict[str, str]:
+    """Return dynamic domain -> chunk collection name mappings."""
+    return {
+        domain: f"{collection_name}_chunks"
+        for domain, collection_name in get_domain_collections(domains_path).items()
+    }
+
+
+def get_chunk_collection_name(
+    domain: str,
+    domains_path: str | Path | None = None,
+) -> str:
     """Return the Chroma chunk collection name for a configured domain."""
-    if domain not in DOMAIN_CHUNK_COLLECTIONS:
+    chunk_collections = get_domain_chunk_collections(domains_path)
+    if domain not in chunk_collections:
         raise ValueError(
-            f"Unknown domain '{domain}'. Available: {', '.join(DOMAIN_CHUNK_COLLECTIONS)}"
+            f"Unknown domain '{domain}'. Available: {', '.join(chunk_collections)}"
         )
-    return DOMAIN_CHUNK_COLLECTIONS[domain]
+    return chunk_collections[domain]
 
 
 class ChromaChunkIndex:
@@ -307,11 +321,12 @@ def build_all_domain_indexes(
     embedding_function: Callable[..., Any] | None = None,
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+    domains_path: str | Path | None = None,
 ) -> dict[str, dict[str, int]]:
     """Build or refresh chunk RAG indexes for every configured domain."""
     summary: dict[str, dict[str, int]] = {}
-    for domain, paper_collection in DOMAIN_COLLECTIONS.items():
-        chunk_collection = get_chunk_collection_name(domain)
+    for domain, paper_collection in get_domain_collections(domains_path).items():
+        chunk_collection = get_chunk_collection_name(domain, domains_path=domains_path)
         with ChromaPaperStore(
             persist_directory=persist_directory,
             collection_name=paper_collection,

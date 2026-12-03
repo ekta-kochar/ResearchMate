@@ -18,12 +18,18 @@ from .enrichment import recover_missing_abstracts
 from .deduplication import deduplicate_paper_records
 from .vector_store import ChromaPaperStore
 from .domains import (
+    DEFAULT_DOMAINS_PATH,
     DOMAIN_COLLECTIONS,
     DOMAIN_KEYWORDS,
     classify_paper_domain,
+    find_similar_domains,
+    get_domain_collections,
+    get_domain_keywords,
     is_generic_query,
+    register_domain,
     route_query_domain,
     score_domains,
+    suggest_domain_keywords,
 )
 from .rag_index import (
     DOMAIN_CHUNK_COLLECTIONS,
@@ -31,6 +37,7 @@ from .rag_index import (
     build_all_domain_indexes,
     chunk_paper_record,
     get_chunk_collection_name,
+    get_domain_chunk_collections,
 )
 from .tools import (
     search_academic_apis_tool,
@@ -63,17 +70,24 @@ __all__ = [
     "recover_missing_abstracts",
     "deduplicate_paper_records",
     "ChromaPaperStore",
+    "DEFAULT_DOMAINS_PATH",
     "DOMAIN_COLLECTIONS",
     "DOMAIN_KEYWORDS",
     "classify_paper_domain",
+    "find_similar_domains",
+    "get_domain_collections",
+    "get_domain_keywords",
     "is_generic_query",
+    "register_domain",
     "route_query_domain",
     "score_domains",
+    "suggest_domain_keywords",
     "DOMAIN_CHUNK_COLLECTIONS",
     "ChromaChunkIndex",
     "build_all_domain_indexes",
     "chunk_paper_record",
     "get_chunk_collection_name",
+    "get_domain_chunk_collections",
     "search_local_domain_index",
     "search_academic_apis_tool",
     "update_domain_database",

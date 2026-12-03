@@ -80,6 +80,9 @@ class TestToolsAndAgent(unittest.TestCase):
             index.index_papers([self.existing_paper], domain="Cybersecurity")
 
     def tearDown(self):
+        from chromadb.api.client import SharedSystemClient
+
+        SharedSystemClient.clear_system_cache()
         gc.collect()
         self.temp_dir.cleanup()
 
