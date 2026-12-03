@@ -1,2 +1,9 @@
 __pycache__/
 *.py[cod]
+.venv/
+api_pipeline/chroma_db/
+api_pipeline/chat_history.db
+api_pipeline/chat_history.db-*
+.env
+.env.*
+!.env.example
