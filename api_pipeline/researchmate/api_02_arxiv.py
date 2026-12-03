@@ -104,6 +104,9 @@ def search_arxiv(
 
         except requests.exceptions.RequestException as exc:
             print(f"arXiv request failed (attempt {attempt + 1}/{retries}): {exc}")
+            status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status is not None and 400 <= status < 500 and status != 429:
+                break
             time.sleep(10)
 
     print("arXiv failed after all retries.")
