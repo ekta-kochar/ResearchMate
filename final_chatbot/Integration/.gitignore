@@ -1,0 +1,11 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+chroma_db/
+*.sqlite3
+*.db
+*.log
+.DS_Store
+online_search_cache.json
