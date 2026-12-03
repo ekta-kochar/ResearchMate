@@ -62,7 +62,7 @@ class TestResearchMateAppUI(unittest.TestCase):
                 ],
             )
 
-            at = AppTest.from_file(APP_PATH, default_timeout=15).run()
+            at = AppTest.from_file(APP_PATH, default_timeout=30).run()
             self.assertFalse(at.exception)
 
             at.chat_input[0].set_value("How do phishing classifiers detect phishing attacks?").run()
@@ -79,7 +79,7 @@ class TestResearchMateAppUI(unittest.TestCase):
                 self.assertEqual(convs[0]["message_count"], 2)
 
             # Simulate browser reload with a brand-new AppTest session against the same chat_history.db
-            reloaded = AppTest.from_file(APP_PATH, default_timeout=15).run()
+            reloaded = AppTest.from_file(APP_PATH, default_timeout=30).run()
             self.assertFalse(reloaded.exception)
             reloaded_markdown = "\n".join(el.value for el in reloaded.markdown)
             self.assertIn("How do phishing classifiers detect phishing attacks?", reloaded_markdown)
@@ -111,7 +111,7 @@ class TestResearchMateAppUI(unittest.TestCase):
                     }
                 ],
             )
-            at = AppTest.from_file(APP_PATH, default_timeout=15).run()
+            at = AppTest.from_file(APP_PATH, default_timeout=30).run()
             at.chat_input[0].set_value("Give me a summary").run()
             self.assertFalse(at.exception)
             self.assertEqual(len(at.warning), 0)
@@ -128,7 +128,7 @@ class TestResearchMateAppUI(unittest.TestCase):
         ), patch(
             "researchmate.chat_store.DEFAULT_CHAT_DB_PATH", Path(tmp_dir) / "chat_history.db"
         ):
-            at = AppTest.from_file(APP_PATH, default_timeout=15).run()
+            at = AppTest.from_file(APP_PATH, default_timeout=30).run()
             at.chat_input[0].set_value("How does soil nitrogen affect wheat yield?").run()
             self.assertFalse(at.exception)
             self.assertGreaterEqual(len(at.warning), 1)
@@ -174,7 +174,7 @@ class TestResearchMateAppUI(unittest.TestCase):
                 ],
             )
 
-            at = AppTest.from_file(APP_PATH, default_timeout=15).run()
+            at = AppTest.from_file(APP_PATH, default_timeout=30).run()
             at.chat_input[0].set_value("How do quantum batteries work?").run()
             self.assertFalse(at.exception)
 

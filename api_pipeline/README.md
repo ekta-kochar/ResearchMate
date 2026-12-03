@@ -41,8 +41,12 @@ api_pipeline/
 │       ├── test_pipeline.py
 │       ├── test_rag_index.py
 │       ├── test_schema.py
+│       ├── test_setup_env.py
 │       ├── test_tools_and_agent.py
 │       └── test_vector_store.py
+├── .env.example
+├── setup.ps1
+├── setup_env.py
 ├── app.py
 ├── view_chroma.py
 ├── build_rag_index.py
@@ -59,12 +63,32 @@ api_pipeline/
 └── README.md
 ```
 
-## Install
+## One-time automated setup
+
+On a fresh clone, run the one-time setup script from `api_pipeline/` to create
+`.venv`, install `requirements-app.txt`, paste your `GROQ_API_KEY` directly in
+the shell to generate `.env` (or copy `.env.example`), initialize/optionally
+seed the domain databases and chunk indexes, run the offline test suite, and
+launch ResearchMate:
+
+```powershell
+.\setup.ps1
+```
+
+Or run cross-platform with Python 3.10–3.14:
+
+```bash
+python setup_env.py
+```
+
+Useful flags: `--groq-key <KEY>`, `--seed`, `--skip-seed`, `--skip-tests`, `--launch`, `--non-interactive`.
+
+## Install (manual)
 
 From this folder:
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-app.txt
 ```
 
 ## Use one API directly
@@ -254,12 +278,13 @@ and `PROJECT_PROGRESS_REPORT.md` for mentor-ready summaries.
 
 ## Verification results
 
-- The offline suite passed: **56 tests** covering adapters, schema,
+- The offline suite passed: **58 tests** covering adapters, schema,
   standardization, abstract recovery, deduplication, CSV export, Chroma
   persistence, domain routing, dynamic domain creation + similarity checking,
   generic/follow-up detection, chunk-based RAG indexing, API search + domain DB
   updates, tool-calling agent behavior with the `0.70` similarity threshold,
-  persistent SQLite chat storage (`ChatStore`), and Streamlit `AppTest` UI checks.
+  persistent SQLite chat storage (`ChatStore`), one-time `setup_env.py`, and
+  Streamlit `AppTest` UI checks.
 - End-to-end live verification (`python run_full_flow_tests.py`) tested sample
   questions across all three domains; see `PART2_TEST_NOTES.md` for counts,
   results, and open issues.

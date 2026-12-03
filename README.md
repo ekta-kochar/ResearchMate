@@ -14,7 +14,10 @@ with persistent **SQLite** chat history.
 ResearchMate/
 ├── api_pipeline/                     # Core Python package, RAG agent, and Streamlit UI
 │   ├── researchmate/                 # API clients, schema, RAG index, tools, agent, chat store
-│   │   └── tests/                    # 56 offline unit and Streamlit AppTest checks
+│   │   └── tests/                    # 58 offline unit and Streamlit AppTest checks
+│   ├── setup.ps1                     # One-time Windows PowerShell setup launcher
+│   ├── setup_env.py                  # Cross-platform one-time venv, .env, DB, and test setup
+│   ├── .env.example                  # Template for GROQ_API_KEY and GROQ_MODEL
 │   ├── app.py                        # Streamlit domain-routed RAG chat interface
 │   ├── view_chroma.py                # Read-only ChromaDB record browser
 │   ├── build_rag_index.py            # Build/refresh domain chunk RAG indexes
@@ -35,12 +38,24 @@ ResearchMate/
 
 ## Quick start
 
-Use Python 3.14 for the ChromaDB dependency on Windows. From `api_pipeline`:
+Use Python 3.14 (3.10–3.14) for the ChromaDB dependency on Windows. From `api_pipeline`, run the one-time setup script (creates `.venv`, installs dependencies, prompts you to paste your `GROQ_API_KEY` into `.env`, initializes/optionally seeds ChromaDB & SQLite, runs tests, and can launch the app):
 
 ```powershell
-python -m pip install -r requirements-app.txt
-python -m unittest discover -s researchmate/tests -v
-python -m streamlit run app.py --server.port 8501
+cd api_pipeline
+.\setup.ps1
+```
+
+Or cross-platform with Python directly:
+
+```bash
+cd api_pipeline
+python setup_env.py
+```
+
+Manual startup after setup:
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run app.py --server.port 8501
 ```
 
 See [api_pipeline/README.md](api_pipeline/README.md) for API usage, domain RAG
