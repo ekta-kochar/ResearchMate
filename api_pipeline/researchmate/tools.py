@@ -12,6 +12,7 @@ from .domains import get_domain_collections
 from .normalization import standardize_paper_record, standardize_paper_records
 from .pipeline_20 import SEARCHERS
 from .rag_index import ChromaChunkIndex, get_chunk_collection_name
+from .ranking import rank_search_results
 from .schema import validate_paper_record
 from .vector_store import DEFAULT_PERSIST_DIRECTORY, ChromaPaperStore
 
@@ -54,13 +55,14 @@ def search_local_domain_index(
             chunk_index.sync_from_paper_store(paper_store, domain=domain)
         total_papers = paper_store.count()
         total_chunks = chunk_index.count()
-        chunks = chunk_index.search_chunks(query=query, n_results=n_results)
+        chunks, top_similarity = chunk_index.search_ranked_chunks(query=query, n_results=n_results)
 
     return {
         "domain": domain,
         "query": query,
         "total_papers_in_domain": total_papers,
         "total_chunks_in_index": total_chunks,
+        "top_similarity": top_similarity,
         "chunks": chunks,
     }
 
@@ -214,9 +216,11 @@ def search_academic_apis_tool(
         domains_path=domains_path,
     )
 
+    # API records have no Chroma distance. Rank them by keyword evidence and recency.
+    ranked = rank_search_results([{"record": record} for record in cleaned_records], query)
     return {
         "query": query,
         "domain": domain,
-        "papers": [format_api_paper(record) for record in cleaned_records],
+        "papers": [format_api_paper(match["record"]) for match in ranked],
         "database_update": db_update,
     }

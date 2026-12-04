@@ -22,3 +22,5 @@ venv/
 chroma_db/
 api_pipeline/chat_history.db
 api_pipeline/chat_history.db-*
+api_pipeline/chat_history_conversational.db
+api_pipeline/chat_history_conversational.db-*

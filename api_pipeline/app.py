@@ -27,17 +27,26 @@ from researchmate import (
 )
 
 load_dotenv(Path(__file__).with_name(".env"))
+conversational = globals().get("CONVERSATIONAL", False)
+app_title = "ResearchMate Chat" if conversational else "ResearchMate"
+
+
+def _open_chat_store() -> ChatStore:
+    if conversational:
+        return ChatStore(Path(__file__).with_name("chat_history_conversational.db"))
+    return ChatStore()
 
 st.set_page_config(
-    page_title="ResearchMate",
+    page_title=app_title,
     page_icon=":material/menu_book:",
-    layout="wide",
+    layout="centered" if conversational else "wide",
 )
-st.title("ResearchMate")
-st.caption(
-    "Questions are routed to a domain database, searched via local RAG chunks first, "
-    "and expanded with academic APIs when local similarity is below the threshold."
-)
+st.title(app_title)
+if not conversational:
+    st.caption(
+        "Questions are routed to a domain database, searched via local RAG chunks first, "
+        "and expanded with academic APIs when local similarity is below the threshold."
+    )
 
 
 def _read_domain_stats() -> dict[str, dict[str, int]]:
@@ -56,10 +65,21 @@ def _read_domain_stats() -> dict[str, dict[str, int]]:
 
 
 def _chunks_table(chunks: list[dict[str, Any]]) -> pd.DataFrame:
+    score_columns = {
+        "bm25_score": "BM25",
+        "tfidf_score": "TF-IDF",
+        "recency_score": "Recency",
+        "final_score": "Hybrid score",
+    }
     return pd.DataFrame(
         [
             {
                 "Similarity": round(float(chunk.get("similarity_score", 0.0)), 3),
+                **{
+                    label: round(float(chunk[key]), 3)
+                    for key, label in score_columns.items()
+                    if key in chunk
+                },
                 "Title": chunk.get("title") or "(untitled)",
                 "Year": chunk.get("year") or "",
                 "Source": chunk.get("source") or "",
@@ -96,6 +116,12 @@ def _render_agent_details(message: dict[str, Any]) -> None:
     sources = message.get("sources") or []
     chunks = message.get("local_chunks") or []
     db_update = message.get("db_update")
+
+    if conversational:
+        if sources:
+            with st.expander("Sources"):
+                _render_sources(sources)
+        return
 
     if trace:
         with st.expander("Agent tool trace", expanded=False):
@@ -143,7 +169,7 @@ def _render_agent_details(message: dict[str, Any]) -> None:
 
 
 def _persist_message(message: dict[str, Any]) -> str:
-    with ChatStore() as chat_store:
+    with _open_chat_store() as chat_store:
         conv_id = st.session_state.get("active_conversation_id")
         if not conv_id:
             conv_id = chat_store.create_conversation(primary_domain=message.get("domain"))
@@ -161,7 +187,7 @@ def _clear_pending_question() -> None:
 
 
 if "active_conversation_id" not in st.session_state:
-    with ChatStore() as chat_store:
+    with _open_chat_store() as chat_store:
         recent = chat_store.list_conversations(limit=1)
         if recent:
             latest_id = recent[0]["id"]
@@ -173,7 +199,7 @@ if "active_conversation_id" not in st.session_state:
 elif "messages" not in st.session_state:
     active_id = st.session_state.get("active_conversation_id")
     if active_id:
-        with ChatStore() as chat_store:
+        with _open_chat_store() as chat_store:
             st.session_state["messages"] = chat_store.get_messages(active_id)
     else:
         st.session_state["messages"] = []
@@ -218,7 +244,10 @@ for message in st.session_state["messages"]:
         elif message["role"] == "assistant":
             _render_agent_details(message)
 
-new_question = st.chat_input("Ask an academic research question…", submit_mode="disable")
+new_question = st.chat_input(
+    "Ask a question or follow up…" if conversational else "Ask an academic research question…",
+    submit_mode="disable",
+)
 if new_question:
     routing = route_query_domain(new_question)
     if routing["domain"]:
@@ -266,6 +295,7 @@ if pending_generic:
                     agent_result = run_generic_agent(
                         question=pending_generic,
                         history=prior_history,
+                        conversational=conversational,
                     )
                 st.markdown(agent_result.answer)
                 assistant_record = {
@@ -410,7 +440,7 @@ if pending_question and not selected_domain:
 if pending_question and selected_domain:
     history = st.session_state["messages"]
     prior_history = [
-        {"role": item["role"], "content": item["content"]}
+        dict(item)
         for item in history
         if item.get("role") in {"user", "assistant"}
     ]
@@ -438,22 +468,29 @@ if pending_question and selected_domain:
             _persist_message(assistant_record)
         else:
             try:
-                with st.status(":shimmer[Running ResearchMate agent]", type="compact") as status:
+                with st.status(
+                    "Looking up sources…" if conversational else ":shimmer[Running ResearchMate agent]",
+                    type="compact",
+                ) as status:
                     agent_result = run_research_agent(
                         question=pending_question,
                         domain=selected_domain,
                         history=prior_history,
+                        conversational=conversational,
                         allow_api_search=allow_api_fallback,
                         n_local_chunks=top_k_chunks,
                         similarity_threshold=similarity_threshold,
                     )
-                    for step in agent_result.tool_trace:
-                        with st.status(step["tool"], type="step", state="complete"):
-                            st.write(step["summary"])
+                    if not conversational:
+                        for step in agent_result.tool_trace:
+                            with st.status(step["tool"], type="step", state="complete"):
+                                st.write(step["summary"])
                     status.update(
                         label=(
-                            f"Completed ({selected_domain}; "
-                            f"API called: {'Yes' if agent_result.api_search_called else 'No'})"
+                            "Research complete"
+                            if conversational
+                            else f"Completed ({selected_domain}; API called: "
+                            f"{'Yes' if agent_result.api_search_called else 'No'})"
                         ),
                         state="complete",
                     )
@@ -496,7 +533,7 @@ with sidebar_chat_slot:
         _clear_pending_question()
         st.rerun()
 
-    with ChatStore() as chat_store:
+    with _open_chat_store() as chat_store:
         conversations = chat_store.list_conversations(limit=50)
         active_id = st.session_state.get("active_conversation_id")
         if conversations:

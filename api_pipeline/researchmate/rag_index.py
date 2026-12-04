@@ -7,6 +7,7 @@ import re
 from typing import Any, Callable
 
 from .domains import DOMAIN_COLLECTIONS, get_domain_collections
+from .ranking import rank_search_results
 from .vector_store import DEFAULT_PERSIST_DIRECTORY, ChromaPaperStore, _paper_id
 
 DOMAIN_CHUNK_COLLECTIONS: dict[str, str] = {
@@ -94,6 +95,7 @@ def chunk_paper_record(
         chunk_overlap=chunk_overlap,
     )
     authors = "; ".join(record.get("authors") or [])
+    keywords = " ".join(record.get("keywords") or [])
     total = len(text_chunks)
     payloads: list[dict[str, Any]] = []
     for index, chunk_text in enumerate(text_chunks):
@@ -111,6 +113,7 @@ def chunk_paper_record(
                 "year": str(record.get("year") or ""),
                 "source": str(record.get("source") or ""),
                 "authors": authors,
+                "keywords": keywords,
             }
         )
     return payloads
@@ -221,6 +224,7 @@ class ChromaChunkIndex:
                 "year": item["year"],
                 "source": item["source"],
                 "authors": item["authors"],
+                "keywords": item["keywords"],
             }
             for item in all_chunks
         ]
@@ -256,12 +260,22 @@ class ChromaChunkIndex:
         n_results: int = 5,
         max_chunks_per_paper: int = 2,
     ) -> list[dict[str, Any]]:
-        """Retrieve top matching chunks with paper diversity, metadata, and score."""
+        """Retrieve hybrid-ranked chunks with paper diversity and score metadata."""
+        chunks, _ = self.search_ranked_chunks(query, n_results, max_chunks_per_paper)
+        return chunks
+
+    def search_ranked_chunks(
+        self,
+        query: str,
+        n_results: int = 5,
+        max_chunks_per_paper: int = 2,
+    ) -> tuple[list[dict[str, Any]], float]:
+        """Return ranked evidence and the strongest semantic candidate similarity."""
         if not query.strip():
             raise ValueError("Search query must not be empty.")
         total = self.count()
         if total == 0:
-            return []
+            return [], 0.0
         target = min(max(1, n_results), total)
         candidate_count = min(total, max(target * 3, 15))
         result = self.collection.query(
@@ -290,15 +304,34 @@ class ChromaChunkIndex:
                     "year": metadata.get("year", ""),
                     "source": metadata.get("source", ""),
                     "authors": metadata.get("authors", ""),
+                    "keywords": metadata.get("keywords", ""),
                     "distance": distance,
                     "similarity_score": round(max(0.0, min(1.0, 1.0 - distance)), 4),
                 }
             )
 
+        top_similarity = max((chunk["similarity_score"] for chunk in candidates), default=0.0)
+        ranked = rank_search_results(
+            [
+                {
+                    **chunk,
+                    "record": {
+                        "title": chunk["title"],
+                        "abstract": chunk["chunk_text"],
+                        "keywords": chunk["keywords"].split(),
+                        "year": chunk["year"],
+                    },
+                }
+                for chunk in candidates
+            ],
+            query,
+        )
+
         selected: list[dict[str, Any]] = []
         overflow: list[dict[str, Any]] = []
         per_paper_counts: dict[str, int] = {}
-        for item in candidates:
+        for item in ranked:
+            item.pop("record")
             pid = item["paper_id"] or item["title"]
             count_for_paper = per_paper_counts.get(pid, 0)
             if count_for_paper < max(1, max_chunks_per_paper):
@@ -307,13 +340,13 @@ class ChromaChunkIndex:
             else:
                 overflow.append(item)
             if len(selected) >= target:
-                return selected
+                return selected, top_similarity
 
         for item in overflow:
             selected.append(item)
             if len(selected) >= target:
                 break
-        return selected
+        return selected, top_similarity
 
 
 def build_all_domain_indexes(

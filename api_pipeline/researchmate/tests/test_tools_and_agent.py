@@ -192,7 +192,16 @@ class TestToolsAndAgent(unittest.TestCase):
         )
 
         res = run_research_agent(
-            question="How do ensemble models detect phishing URLs?",
+            question="How well do those models work?",
+            history=[
+                {"role": "user", "content": "How are phishing URLs detected?"},
+                {
+                    "role": "assistant",
+                    "content": "One approach uses ensemble models.",
+                    "sources": [{"title": self.existing_paper["title"], "url": self.existing_paper["url"]}],
+                },
+            ],
+            conversational=True,
             domain="Cybersecurity",
             allow_api_search=True,
             persist_directory=self.temp_dir.name,
@@ -206,6 +215,10 @@ class TestToolsAndAgent(unittest.TestCase):
         self.assertIn("Ensemble machine learning models", res.answer)
         self.assertEqual(res.sources[0]["title"], self.existing_paper["title"])
         self.assertEqual(res.sources[0]["url"], self.existing_paper["url"])
+        request_messages = fake_llm.chat.completions.recorded_calls[0]["messages"]
+        self.assertIn("continue from what was already discussed", request_messages[0]["content"])
+        self.assertIn(self.existing_paper["url"], request_messages[2]["content"])
+        self.assertEqual(request_messages[3]["content"], "How well do those models work?")
 
     def test_agent_calls_api_tool_when_local_papers_are_not_enough(self):
         def fake_searcher(query, max_results=3):

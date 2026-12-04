@@ -89,6 +89,31 @@ class TestRagIndex(unittest.TestCase):
             self.assertTrue(chunk["chunk_text"])
             self.assertEqual(chunk["url"], "https://example.org/med-ai")
 
+    def test_hybrid_ranks_keyword_match_above_equal_semantic_candidates(self):
+        papers = [
+            {"title": "Benchmark methods"},
+            {"title": "Protocol selection", "keywords": ["microfluidics"]},
+            {"title": "Model comparisons"},
+        ]
+        with ChromaChunkIndex(
+            persist_directory=self.temp_dir.name,
+            collection_name=DOMAIN_CHUNK_COLLECTIONS["Biomedical AI"],
+            embedding_function=self.embedder,
+        ) as index:
+            index.index_papers(papers)
+            chunks, top_similarity = index.search_ranked_chunks("microfluidics", n_results=3)
+
+        best = chunks[0]
+        self.assertEqual(best["title"], "Protocol selection")
+        self.assertEqual(top_similarity, 1.0)
+        self.assertEqual({chunk["similarity_score"] for chunk in chunks}, {1.0})
+        self.assertGreater(best["bm25_score"], 0)
+        self.assertGreater(best["tfidf_score"], 0)
+        self.assertAlmostEqual(
+            best["final_score"],
+            0.70 + 0.10 * (best["bm25_score"] + best["tfidf_score"]),
+        )
+
     def test_build_all_domain_indexes_and_query_chunks(self):
         bio_paper = {
             "query": "medical imaging ai",

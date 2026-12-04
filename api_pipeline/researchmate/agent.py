@@ -13,6 +13,12 @@ from .domains import get_domain_collections
 from .tools import search_academic_apis_tool, search_local_domain_index
 from .vector_store import DEFAULT_PERSIST_DIRECTORY
 
+_CONVERSATIONAL_STYLE = (
+    "Respond directly in natural, short paragraphs. In a follow-up, continue from what was already "
+    "discussed, answer the new question first, and avoid repeating a broad overview. Use a table "
+    "only if the user explicitly asks for one."
+)
+
 DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b"
 DEFAULT_LOCAL_SIMILARITY_THRESHOLD = 0.70
 
@@ -164,19 +170,12 @@ def _parse_arguments(raw_args: str | dict[str, Any] | None) -> dict[str, Any]:
         return {}
 
 
-def _top_similarity(chunks: list[dict[str, Any]]) -> float:
-    return round(
-        max((float(chunk.get("similarity_score", 0.0)) for chunk in chunks), default=0.0),
-        4,
-    )
-
-
 def _compact_chunks_for_llm(
     payload: dict[str, Any],
     similarity_threshold: float = DEFAULT_LOCAL_SIMILARITY_THRESHOLD,
 ) -> dict[str, Any]:
     chunks = payload.get("chunks", [])
-    top_sim = _top_similarity(chunks)
+    top_sim = payload["top_similarity"]
     meets_threshold = top_sim >= similarity_threshold
     return {
         "domain": payload["domain"],
@@ -238,10 +237,31 @@ def _create_completion_with_retry(llm_client: Any, create_kwargs: dict[str, Any]
             raise
 
 
+def _history_messages(
+    history: list[dict[str, Any]] | None, *, include_sources: bool
+) -> list[dict[str, str]]:
+    messages: list[dict[str, str]] = []
+    for item in history or []:
+        role = item.get("role")
+        content = item.get("content")
+        if role not in {"user", "assistant"} or not content:
+            continue
+        formatted = str(content)
+        sources = (item.get("sources") or []) if include_sources else []
+        if role == "assistant" and sources:
+            source_lines = "\n".join(
+                f"- {src.get('title') or '(untitled)'} ({src.get('url') or 'URL not available'})"
+                for src in sources[:6]
+            )
+            formatted += f"\n\nCited sources from this turn:\n{source_lines}"
+        messages.append({"role": role, "content": formatted})
+    return messages
+
+
 def run_research_agent(
     question: str,
     domain: str,
-    history: list[dict[str, str]] | None = None,
+    history: list[dict[str, Any]] | None = None,
     allow_api_search: bool = True,
     n_local_chunks: int = 6,
     max_api_results: int = 3,
@@ -252,6 +272,7 @@ def run_research_agent(
     model: str | None = None,
     api_searcher: Callable[..., list[dict[str, Any]]] | None = None,
     domains_path: str | Path | None = None,
+    conversational: bool = False,
 ) -> AgentResult:
     """Run the tool-calling ResearchMate agent for one domain-routed question."""
     collections = get_domain_collections(domains_path)
@@ -275,15 +296,17 @@ def run_research_agent(
         llm_client = Groq(api_key=api_key)
 
     resolved_model = model or os.getenv("GROQ_MODEL", DEFAULT_GROQ_MODEL)
-    messages: list[dict[str, Any]] = [
-        {
-            "role": "system",
-            "content": _build_system_prompt(domain, allow_api_search, similarity_threshold),
-        },
-    ]
-    for item in history or []:
-        if item.get("role") in {"user", "assistant"} and item.get("content"):
-            messages.append({"role": item["role"], "content": item["content"]})
+    system_prompt = _build_system_prompt(domain, allow_api_search, similarity_threshold)
+    if conversational:
+        system_prompt += (
+            "\n" + _CONVERSATIONAL_STYLE
+            + " For follow-up searches, resolve references against the earlier discussion and search "
+            "for the specific new point using a standalone query. When asked to choose the strongest "
+            "example, qualify the scope of the comparison based on the evidence. Only cite evidence "
+            "available for the current answer."
+        )
+    messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+    messages.extend(_history_messages(history, include_sources=conversational))
     messages.append({"role": "user", "content": question})
 
     result = AgentResult(
@@ -296,7 +319,7 @@ def run_research_agent(
     def _apply_local_payload(payload: dict[str, Any], search_query: str, top_k: int) -> None:
         result.local_search_called = True
         result.local_chunks = payload["chunks"]
-        result.top_local_similarity = _top_similarity(payload["chunks"])
+        result.top_local_similarity = payload["top_similarity"]
         status_note = (
             "meets threshold"
             if result.top_local_similarity >= similarity_threshold
@@ -510,6 +533,7 @@ def run_generic_agent(
     history: list[dict[str, Any]] | None = None,
     llm_client: Any | None = None,
     model: str | None = None,
+    conversational: bool = False,
 ) -> AgentResult:
     """Answer generic, meta, or follow-up prompts without forcing a domain DB search."""
     if not question or not question.strip():
@@ -542,21 +566,11 @@ def run_generic_agent(
         "4. For greetings, acknowledgments, or questions about what ResearchMate can do, respond clearly and concisely."
     )
 
+    if conversational:
+        system_prompt += "\n" + _CONVERSATIONAL_STYLE
+
     messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
-    for item in history or []:
-        role = item.get("role")
-        content = item.get("content")
-        if role not in {"user", "assistant"} or not content:
-            continue
-        formatted = str(content)
-        sources = item.get("sources") or []
-        if role == "assistant" and sources:
-            source_lines = "\n".join(
-                f"- {src.get('title') or '(untitled)'} ({src.get('url') or 'URL not available'})"
-                for src in sources[:6]
-            )
-            formatted += f"\n\nCited sources from this turn:\n{source_lines}"
-        messages.append({"role": role, "content": formatted})
+    messages.extend(_history_messages(history, include_sources=True))
 
     messages.append({"role": "user", "content": question})
 

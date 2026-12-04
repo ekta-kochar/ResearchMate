@@ -6,38 +6,42 @@ import re
 from datetime import datetime
 from typing import Any
 
+from rank_bm25 import BM25Okapi
+from sklearn.feature_extraction.text import TfidfVectorizer
+
 SEMANTIC_WEIGHT = 0.70
 KEYWORD_WEIGHT = 0.20
 RECENCY_WEIGHT = 0.10
 RECENCY_WINDOW_YEARS = 10
 
-_STOPWORDS = {
-    "a", "an", "and", "are", "as", "at", "based", "by", "for", "from",
-    "how", "in", "is", "of", "on", "or", "paper", "papers", "research",
-    "study", "the", "this", "to", "using", "what", "which", "with",
-}
+def _lexical_text(record: dict[str, Any]) -> str:
+    title = record.get("title") or ""
+    terms = " ".join([*(record.get("keywords") or []), *(record.get("mesh_terms") or [])])
+    return " ".join([title, title, terms, terms, record.get("abstract") or ""])
 
 
-def _tokens(text: str) -> set[str]:
-    return {
-        token
-        for token in re.findall(r"[a-z0-9]+", text.casefold())
-        if len(token) > 1 and token not in _STOPWORDS
-    }
+def _lexical_scores(
+    query: str, records: list[dict[str, Any]]
+) -> tuple[list[float], list[float]]:
+    texts = [_lexical_text(record) for record in records]
+    query_tokens = re.findall(r"[a-z0-9]+", query.casefold())
+    if not texts or not query_tokens:
+        return [0.0] * len(texts), [0.0] * len(texts)
 
+    documents = [re.findall(r"[a-z0-9]+", text.casefold()) or ["__empty__"] for text in texts]
+    raw_bm25 = BM25Okapi(documents).get_scores(query_tokens)
+    max_positive = max(0.0, float(max(raw_bm25)))
+    bm25 = [max(0.0, float(score)) / max_positive if max_positive else 0.0 for score in raw_bm25]
 
-def _keyword_score(query: str, record: dict[str, Any]) -> float:
-    query_tokens = _tokens(query)
-    if not query_tokens:
-        return 0.0
-    paper_text = " ".join(
-        [
-            str(record.get("title") or ""),
-            str(record.get("abstract") or ""),
-            " ".join(record.get("keywords") or []),
-        ]
-    )
-    return len(query_tokens & _tokens(paper_text)) / len(query_tokens)
+    vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2), max_features=30000)
+    try:
+        matrix = vectorizer.fit_transform([*texts, query])
+    except ValueError:
+        # A corpus made entirely of stop words has no TF-IDF vocabulary.
+        return bm25, [0.0] * len(texts)
+    # TF-IDF rows are L2-normalized, so the dot product is cosine similarity.
+    tfidf = (matrix[:-1] @ matrix[-1].T).toarray().ravel().clip(0, 1).tolist()
+    return bm25, tfidf
 
 
 def _recency_score(record: dict[str, Any], current_year: int) -> float:
@@ -63,11 +67,12 @@ def rank_search_results(
     """
     year_now = current_year or datetime.now().year
     ranked: list[dict[str, Any]] = []
-    for match in matches:
+    bm25_scores, tfidf_scores = _lexical_scores(query, [match["record"] for match in matches])
+    for match, bm25, tfidf in zip(matches, bm25_scores, tfidf_scores):
         record = match["record"]
         distance = float(match.get("distance", 1.0))
         semantic = max(0.0, min(1.0, 1.0 - distance))
-        keyword = _keyword_score(query, record)
+        keyword = (bm25 + tfidf) / 2
         recency = _recency_score(record, year_now)
         score = (
             SEMANTIC_WEIGHT * semantic
@@ -78,6 +83,8 @@ def rank_search_results(
             {
                 **match,
                 "semantic_score": semantic,
+                "bm25_score": bm25,
+                "tfidf_score": tfidf,
                 "keyword_score": keyword,
                 "recency_score": recency,
                 "final_score": score,
