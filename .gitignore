@@ -1,2 +1,26 @@
+# macOS files
+.DS_Store
+
+# Python cache
 __pycache__/
 *.py[cod]
+
+# Virtual environments
+.venv/
+venv/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Jupyter checkpoints
+.ipynb_checkpoints/
+
+# Generated databases
+chroma_db/
+api_pipeline/chat_history.db
+api_pipeline/chat_history.db-*
+api_pipeline/chat_history_conversational.db
+api_pipeline/chat_history_conversational.db-*

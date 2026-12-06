@@ -1,0 +1,19 @@
+
+services:
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.17.5
+    container_name: researchmate-elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - researchmate_es_data:/usr/share/elasticsearch/data
+    mem_limit: 2g
+    restart: unless-stopped
+
+volumes:
+  researchmate_es_data:
